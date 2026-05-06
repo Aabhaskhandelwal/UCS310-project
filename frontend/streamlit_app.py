@@ -441,24 +441,6 @@ if page == "Overview":
         else:
             st.dataframe(recent, use_container_width=True, hide_index=True)
 
-        with st.expander("View SQL — transaction query"):
-            st.code(
-                """SELECT t.transaction_id, t.booking_date, t.transaction_type,
-       CONCAT(p.first_name, ' ', p.last_name) AS passenger_name,
-       f.flight_number,
-       CONCAT(a1.city, ' -> ', a2.city) AS route,
-       af.class_type, t.seat_number,
-       t.booking_status, t.payment_status, t.payment_method, t.charge_amount
-FROM Transactions t
-JOIN Passengers p  ON t.passenger_id = p.passenger_id
-JOIN Flight f      ON t.flight_id    = f.flight_id
-JOIN Route r       ON f.route_id     = r.route_id
-JOIN Airport a1    ON r.origin_airport_id      = a1.airport_id
-JOIN Airport a2    ON r.destination_airport_id = a2.airport_id
-JOIN AirFare af    ON t.fare_id      = af.fare_id
-ORDER BY t.booking_date DESC""",
-                language="sql",
-            )
 
     with right:
         section(
@@ -489,16 +471,6 @@ ORDER BY t.booking_date DESC""",
     else:
         st.dataframe(log, use_container_width=True, hide_index=True)
 
-    with st.expander("View SQL — booking log query"):
-        st.code(
-            """SELECT bl.log_id, bl.transaction_id,
-       bl.old_status, bl.new_status,
-       bl.changed_at, bl.change_description
-FROM Booking_Log bl
-ORDER BY bl.changed_at DESC, bl.log_id DESC
-LIMIT 100""",
-            language="sql",
-        )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -541,27 +513,6 @@ elif page == "Flights":
         section("Flight schedule")
         st.dataframe(filtered, use_container_width=True, hide_index=True)
 
-        with st.expander("View SQL — flight schedule query (5-table JOIN)"):
-            st.code(
-                """SELECT
-    f.flight_id, f.flight_number, f.flight_date,
-    a1.city AS origin,      a1.airport_code AS origin_code,
-    a2.city AS destination, a2.airport_code AS destination_code,
-    f.departure_time, f.arrival_time,
-    r.route_type,
-    at.model_name AS aircraft, at.seat_capacity,
-    f.available_seats,
-    at.seat_capacity - f.available_seats AS booked_seats,
-    ROUND(((at.seat_capacity - f.available_seats) / at.seat_capacity) * 100, 2) AS occupancy_pct,
-    f.status
-FROM Flight f
-JOIN Route r        ON f.route_id = r.route_id
-JOIN Airport a1     ON r.origin_airport_id      = a1.airport_id
-JOIN Airport a2     ON r.destination_airport_id = a2.airport_id
-JOIN Airplane_Type at ON f.type_id = at.type_id
-ORDER BY f.departure_time""",
-                language="sql",
-            )
 
         section("Fare lookup", "Select a flight to inspect class-wise fares.")
         flight_options = make_options(
@@ -576,19 +527,6 @@ ORDER BY f.departure_time""",
         else:
             st.dataframe(fares, use_container_width=True, hide_index=True)
 
-        with st.expander("View SQL — fare query with tax calculation"):
-            st.code(
-                """SELECT fare_id, class_type, charge_amount, tax_percentage,
-       ROUND(charge_amount + (charge_amount * tax_percentage / 100), 2) AS total_amount,
-       description, currency
-FROM AirFare
-WHERE flight_id = %s
-ORDER BY FIELD(class_type, 'Economy', 'Business', 'First')
-
--- The trigger trg_before_transaction_insert calls:
--- calculate_total_fare(fare_id) to auto-populate charge_amount on booking""",
-                language="sql",
-            )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -689,33 +627,6 @@ elif page == "Bookings":
                             "No partial changes were committed to the database (Atomicity)."
                         )
 
-        with st.expander("View SQL — stored procedure call"):
-            st.code(
-                """-- Python calls this via mysql.connector:
-CALL book_ticket(
-    p_passenger_id  => :passenger_id,
-    p_flight_id     => :flight_id,
-    p_fare_id       => :fare_id,
-    p_seat_number   => :seat_number,
-    p_transaction_id OUT,   -- returns new transaction ID
-    p_message        OUT    -- returns status message
-);
-
--- Inside the procedure (simplified):
-START TRANSACTION;
-  SELECT available_seats INTO v_seats
-  FROM Flight WHERE flight_id = p_flight_id FOR UPDATE;  -- row lock
-
-  INSERT INTO Transactions (passenger_id, flight_id, fare_id, seat_number,
-      booking_status, payment_status, ...)
-  VALUES (...);
-  -- ^ This INSERT fires trg_before + trg_after automatically
-
-  SET p_transaction_id = LAST_INSERT_ID();
-  COMMIT;
--- On any SQLEXCEPTION: ROLLBACK; SET p_message = 'error...'""",
-                language="sql",
-            )
 
     with tab_register:
         countries = get_all_countries()
@@ -769,27 +680,6 @@ START TRANSACTION;
                     "Verify on Overview → Trigger audit log."
                 )
 
-        with st.expander("View SQL — cancellation procedure call"):
-            st.code(
-                """CALL update_booking_status(
-    p_transaction_id => :transaction_id,
-    p_new_status     => 'Cancelled',
-    p_message        OUT
-);
-
--- Inside update_booking_status (key logic):
-IF v_current_status = 'Cancelled' THEN
-    SET p_message = 'Already cancelled'; LEAVE proc;
-END IF;
-
-UPDATE Transactions
-SET booking_status = p_new_status,
-    payment_status = CASE WHEN p_new_status = 'Cancelled' THEN 'Refunded'
-                          ELSE payment_status END
-WHERE transaction_id = p_transaction_id;
--- ^ UPDATE fires trg_after_transaction_update automatically""",
-                language="sql",
-            )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -837,22 +727,6 @@ elif page == "Passengers":
             ]
         st.dataframe(filtered, use_container_width=True, hide_index=True)
 
-    with st.expander("View SQL — passenger registry query"):
-        st.code(
-            """SELECT p.passenger_id,
-       CONCAT(p.first_name, ' ', p.last_name) AS full_name,
-       p.gender,
-       TIMESTAMPDIFF(YEAR, p.date_of_birth, CURDATE()) AS age,
-       p.email, p.phone, p.passport_number, p.address, p.date_of_birth,
-       c.country_name AS nationality
-FROM Passengers p
-JOIN Countries c ON p.nationality_country_id = c.country_id
-ORDER BY p.last_name, p.first_name
-
--- TIMESTAMPDIFF(YEAR, ...) avoids storing age as a column (which would
--- require constant updates) — age is always computed from date_of_birth.""",
-            language="sql",
-        )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -973,19 +847,6 @@ elif page == "Admin":
                 st.info("No confirmed bookings yet.")
             else:
                 st.dataframe(rev_class, use_container_width=True, hide_index=True)
-            with st.expander("View SQL — GROUP BY + SUM aggregate"):
-                st.code(
-                    """SELECT af.class_type,
-       COUNT(t.transaction_id) AS tickets_sold,
-       COALESCE(SUM(t.charge_amount), 0) AS revenue
-FROM AirFare af
-LEFT JOIN Transactions t ON af.fare_id = t.fare_id
-    AND t.booking_status = 'Confirmed'
-    AND t.payment_status = 'Paid'
-GROUP BY af.class_type
-ORDER BY revenue DESC""",
-                    language="sql",
-                )
 
         with r2:
             section("Route utilization")
@@ -994,22 +855,6 @@ ORDER BY revenue DESC""",
                 st.info("No route data.")
             else:
                 st.dataframe(route_util, use_container_width=True, hide_index=True)
-            with st.expander("View SQL — multi-table LEFT JOIN + GROUP BY"):
-                st.code(
-                    """SELECT CONCAT(a1.city, ' -> ', a2.city) AS route,
-       COUNT(t.transaction_id) AS confirmed_bookings,
-       COALESCE(SUM(t.charge_amount), 0) AS revenue
-FROM Route r
-JOIN Airport a1 ON r.origin_airport_id      = a1.airport_id
-JOIN Airport a2 ON r.destination_airport_id = a2.airport_id
-LEFT JOIN Flight f      ON f.route_id  = r.route_id
-LEFT JOIN Transactions t ON t.flight_id = f.flight_id
-    AND t.booking_status = 'Confirmed'
-    AND t.payment_status = 'Paid'
-GROUP BY r.route_id, a1.city, a2.city
-ORDER BY revenue DESC, confirmed_bookings DESC""",
-                    language="sql",
-                )
 
         section("Daily revenue trend")
         daily = as_df(get_daily_revenue())
@@ -1017,16 +862,3 @@ ORDER BY revenue DESC, confirmed_bookings DESC""",
             st.info("No transactions to report.")
         else:
             st.dataframe(daily, use_container_width=True, hide_index=True)
-        with st.expander("View SQL — DATE() grouping + CASE WHEN aggregate"):
-            st.code(
-                """SELECT DATE(booking_date) AS booking_day,
-       COUNT(*) AS transactions,
-       SUM(CASE WHEN booking_status = 'Confirmed' THEN 1 ELSE 0 END) AS confirmed,
-       COALESCE(
-           SUM(CASE WHEN payment_status = 'Paid' THEN charge_amount ELSE 0 END), 0
-       ) AS revenue
-FROM Transactions
-GROUP BY DATE(booking_date)
-ORDER BY booking_day""",
-                language="sql",
-            )
